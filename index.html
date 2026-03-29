@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>SkyLedger - Pengelolaan Hutang Pribadi dengan Akses Bersama</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jsqr/1.4.0/jsQR.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        body {
+            background: radial-gradient(circle at 20% 30%, rgba(255,255,255,0.7) 0%, transparent 30%),
+                        radial-gradient(circle at 80% 70%, rgba(135,206,235,0.3) 0%, transparent 40%),
+                        linear-gradient(145deg, #b8e1fc 0%, #d0f0fd 100%);
+            font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        }
+        .card { background: white; border-radius: 1.5rem; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); }
+        .glass-card { background: rgba(255,255,255,0.7); backdrop-filter: blur(10px); border-radius: 2rem; box-shadow: 0 15px 35px rgba(0,0,0,0.1); border: 1px solid rgba(255,255,255,0.3); }
+        .btn-primary { background-color: #1e3a8a; color: white; padding: 0.6rem 1.2rem; border-radius: 0.75rem; font-weight: 500; transition: all 0.2s; }
+        .btn-primary:hover { background-color: #1e40af; transform: translateY(-1px); box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
+        .btn-secondary { background-color: #f1f5f9; color: #1e293b; padding: 0.6rem 1.2rem; border-radius: 0.75rem; font-weight: 500; }
+        .btn-secondary:hover { background-color: #e2e8f0; }
+        .tab-active { background-color: #1e3a8a; color: white; }
+        .radio-card { transition: all 0.2s; cursor: pointer; }
+        .history-list::-webkit-scrollbar { width: 6px; }
+        .history-list::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 10px; }
+        .history-list::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        .recipient-card {
+            background: linear-gradient(135deg, #f0f9ff 0%, #e6f7ff 100%);
+            border-left: 4px solid #10b981;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.development.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.development.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.21.4/babel.min.js"></script>
+
+    <script type="text/babel">
+        const { useState, useReducer, useEffect, useRef, useMemo } = React;
+
+        // ==================== SUPABASE ====================
+        const SUPABASE_URL = "https://llumglzsjwhygnrspbit.supabase.co";
+        const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxsdW1nbHpzandoeWducnNwYml0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ2OTA4NDAsImV4cCI6MjA5MDI2Njg0MH0.g6K-nl4k3KUWgmW4roXA_9_Ql93THAxJ-2xnqZGEZZ8";
+        const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        // ==================== HELPER ====================
+        const generateId = () => Date.now() + '-' + Math.random().toString(36).substr(2, 9);
+        const formatCurrency = (num) => 'IDR ' + new Intl.NumberFormat('id-ID').format(num);
+        const formatDate = (iso) => new Date(iso).toLocaleString('id-ID');
+        const formatDateOnly = (date) => new Date(date).toLocaleDateString('id-ID', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
+        const formatDateShort = (date) => new Date(date).toLocaleDateString('id-ID', { day:'numeric', month:'short', year:'numeric' });
+
+        // ==================== REDUCER ====================
+        const initialState = {
+            orangList: [],
+            uangSakuList: [],
+            pemasukanPengeluaran: { currentCash: 0, manualIncomeEntries: [], pengeluaranList: [] },
+            notifikasiList: []
+        };
+        function dataReducer(state, action) {
+            switch (action.type) {
+                case 'INIT':
+                    return { ...initialState, ...action.payload };
+                case 'TAMBAH_ORANG': {
+                    const baru = { id: generateId(), nama: action.payload.nama, hutang: [] };
+                    const notif = { id: generateId(), pesan: `Pihak baru ditambahkan: ${action.payload.nama}`, tipe: 'orang', createdAt: new Date().toISOString(), terkaitId: baru.id };
+                    return { ...state, orangList: [...state.orangList, baru], notifikasiList: [notif, ...state.notifikasiList] };
+                }
+                case 'TAMBAH_ORANG_DARI_SCAN': {
+                    const { id, nama, hutang } = action.payload;
+                    const orang = { id, nama, hutang: hutang.map(h => ({ ...h, idHutang: generateId(), cicilan: h.cicilan.map(c => ({ ...c, idTransaksi: generateId() })) })) };
+                    const notif = { id: generateId(), pesan: `Data pihak ${nama} ditambahkan via scan QR`, tipe: 'orang', createdAt: new Date().toISOString(), terkaitId: id };
+                    return { ...state, orangList: [...state.orangList, orang], notifikasiList: [notif, ...state.notifikasiList] };
+                }
+                case 'EDIT_NAMA_ORANG': {
+                    const { orangId, namaBaru } = action.payload;
+                    return { ...state, orangList: state.orangList.map(o => o.id === orangId ? { ...o, nama: namaBaru } : o) };
+                }
+                case 'HAPUS_ORANG': {
+                    return { ...state, orangList: state.orangList.filter(o => o.id !== action.payload.orangId) };
+                }
+                case 'TAMBAH_HUTANG': {
+                    const { orangId, totalHutang, tanggal, deskripsi } = action.payload;
+                    const hutangBaru = { idHutang: generateId(), totalHutang, tanggal, deskripsi, cicilan: [] };
+                    const orang = state.orangList.find(o => o.id === orangId);
+                    const notif = { id: generateId(), pesan: `Hutang baru untuk ${orang?.nama} sebesar ${formatCurrency(totalHutang)}`, tipe: 'hutang', createdAt: new Date().toISOString(), terkaitId: hutangBaru.idHutang };
+                    return { ...state, orangList: state.orangList.map(o => o.id === orangId ? { ...o, hutang: [...o.hutang, hutangBaru] } : o), notifikasiList: [notif, ...state.notifikasiList] };
+                }
+                case 'EDIT_HUTANG': {
+                    const { orangId, hutangId, totalHutangBaru, deskripsiBaru } = action.payload;
+                    return { ...state, orangList: state.orangList.map(o => o.id === orangId ? { ...o, hutang: o.hutang.map(h => h.idHutang === hutangId ? { ...h, totalHutang: totalHutangBaru, deskripsi: deskripsiBaru } : h) } : o) };
+                }
+                case 'HAPUS_HUTANG': {
+                    const { orangId, hutangId } = action.payload;
+                    return { ...state, orangList: state.orangList.map(o => o.id === orangId ? { ...o, hutang: o.hutang.filter(h => h.idHutang !== hutangId) } : o) };
+                }
+                case 'TAMBAH_CICILAN': {
+                    const { orangId, hutangId, jumlah, tanggalDibayar, namaPembayar, metode, nomorReferensiBank } = action.payload;
+                    const orang = state.orangList.find(o => o.id === orangId);
+                    const hutang = orang?.hutang.find(h => h.idHutang === hutangId);
+                    const totalCicilanLama = hutang?.cicilan?.reduce((s,c) => s + c.jumlah, 0) || 0;
+                    const totalCicilanBaru = totalCicilanLama + jumlah;
+                    const status = totalCicilanBaru >= hutang.totalHutang ? 'Lunas' : 'Cicilan';
+                    const notif = { id: generateId(), pesan: `${status} hutang ${orang?.nama} - ${formatCurrency(jumlah)} via ${metode}`, tipe: 'cicilan', createdAt: new Date().toISOString(), terkaitId: hutangId };
+                    
+                    const pengeluaranEntry = {
+                        id: generateId(),
+                        nominal: jumlah,
+                        deskripsi: `Pembayaran hutang untuk ${orang?.nama} (${hutang?.deskripsi || 'Hutang'})`,
+                        metode: metode,
+                        tanggal: tanggalDibayar,
+                        createdAt: new Date().toISOString(),
+                        tipe: 'cicilan'
+                    };
+                    
+                    return {
+                        ...state,
+                        orangList: state.orangList.map(o => {
+                            if (o.id !== orangId) return o;
+                            return {
+                                ...o,
+                                hutang: o.hutang.map(h => {
+                                    if (h.idHutang !== hutangId) return h;
+                                    const totalCicilan = h.cicilan.reduce((s,c) => s + c.jumlah, 0);
+                                    const sisa = h.totalHutang - totalCicilan;
+                                    const cicilanBaru = {
+                                        idTransaksi: generateId(),
+                                        tanggalDibuat: new Date().toISOString(),
+                                        tanggalDibayar,
+                                        jumlah,
+                                        saldoSebelum: sisa,
+                                        saldoSesudah: sisa - jumlah,
+                                        namaPembayar,
+                                        metode,
+                                        nomorReferensiBank: metode === 'Transfer Bank' ? nomorReferensiBank : null
+                                    };
+                                    return { ...h, cicilan: [...h.cicilan, cicilanBaru] };
+                                })
+                            };
+                        }),
+                        notifikasiList: [notif, ...state.notifikasiList],
+                        pemasukanPengeluaran: {
+                            ...state.pemasukanPengeluaran,
+                            pengeluaranList: [pengeluaranEntry, ...state.pemasukanPengeluaran.pengeluaranList]
+                        }
+                    };
+                }
+                case 'TAMBAH_UANG_SAKU': {
+                    const { data } = action.payload;
+                    let notif = null;
+                    if (data.statusTransfer === 'transfer' || data.statusTransfer === 'transferNanti') {
+                        notif = {
+                            id: generateId(),
+                            pesan: `Uang saku dari ${data.pemberi} untuk ${data.namaLengkap} (${data.asrama}) sebesar ${formatCurrency(data.nominal)} (${data.statusTransfer === 'transfer' ? 'Transfer' : 'Transfer nanti'})`,
+                            tipe: 'uang_saku',
+                            createdAt: new Date().toISOString(),
+                            terkaitId: data.id
+                        };
+                    } else {
+                        notif = {
+                            id: generateId(),
+                            pesan: `Catatan uang saku dari ${data.pemberi} untuk ${data.namaLengkap} (${data.asrama}): ${data.keterangan}`,
+                            tipe: 'uang_saku',
+                            createdAt: new Date().toISOString(),
+                            terkaitId: data.id
+                        };
+                    }
+                    return { ...state, uangSakuList: [data, ...state.uangSakuList], notifikasiList: [notif, ...state.notifikasiList] };
+                }
+                case 'HAPUS_UANG_SAKU': {
+                    return { ...state, uangSakuList: state.uangSakuList.filter(i => i.id !== action.payload.id) };
+                }
+                case 'SET_CURRENT_CASH': {
+                    return { ...state, pemasukanPengeluaran: { ...state.pemasukanPengeluaran, currentCash: action.payload.amount } };
+                }
+                case 'TAMBAH_MANUAL_INCOME': {
+                    return { ...state, pemasukanPengeluaran: { ...state.pemasukanPengeluaran, manualIncomeEntries: [action.payload.entry, ...state.pemasukanPengeluaran.manualIncomeEntries] } };
+                }
+                case 'HAPUS_MANUAL_INCOME': {
+                    return { ...state, pemasukanPengeluaran: { ...state.pemasukanPengeluaran, manualIncomeEntries: state.pemasukanPengeluaran.manualIncomeEntries.filter(e => e.id !== action.payload.id) } };
+                }
+                case 'TAMBAH_MANUAL_EXPENSE': {
+                    return { ...state, pemasukanPengeluaran: { ...state.pemasukanPengeluaran, pengeluaranList: [action.payload.entry, ...state.pemasukanPengeluaran.pengeluaranList] } };
+                }
+                case 'HAPUS_MANUAL_EXPENSE': {
+                    return { ...state, pemasukanPengeluaran: { ...state.pemasukanPengeluaran, pengeluaranList: state.pemasukanPengeluaran.pengeluaranList.filter(e => e.id !== action.payload.id) } };
+                }
+                case 'HAPUS_NOTIFIKASI': {
+                    return { ...state, notifikasiList: state.notifikasiList.filter(n => n.id !== action.payload.id) };
+                }
+                default: return state;
+            }
+        }
+
+        // ==================== CUSTOM HOOK SUPABASE ====================
+        function useDataStorage(user, ownerId) {
+            const [state, dispatch] = useReducer(dataReducer, initialState);
+            const [loading, setLoading] = useState(true);
+            useEffect(() => {
+                if (!user) return;
+                const fetchData = async () => {
+                    setLoading(true);
+                    try {
+                        const targetUserId = ownerId || user.id;
+                        const { data, error } = await supabase.from('skyledger_data').select('data').eq('user_id', targetUserId).single();
+                        if (error && error.code !== 'PGRST116') console.error(error);
+                        if (data) dispatch({ type: 'INIT', payload: data.data });
+                        else {
+                            await supabase.from('skyledger_data').insert({ user_id: targetUserId, data: initialState });
+                            dispatch({ type: 'INIT', payload: initialState });
+                        }
+                    } catch(e) { console.error(e); }
+                    finally { setLoading(false); }
+                };
+                fetchData();
+            }, [user, ownerId]);
+            useEffect(() => {
+                if (!user || loading) return;
+                const targetUserId = ownerId || user.id;
+                supabase.from('skyledger_data').update({ data: state }).eq('user_id', targetUserId).then();
+            }, [state, user, loading, ownerId]);
+            return [state, dispatch, loading];
+        }
+
+        // ==================== KOMPONEN ====================
+        function Auth() {
+            const [email, setEmail] = useState('');
+            const [password, setPassword] = useState('');
+            const [isLogin, setIsLogin] = useState(true);
+            const [error, setError] = useState('');
+            const [loading, setLoading] = useState(false);
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                setError('');
+                setLoading(true);
+                try {
+                    if (isLogin) {
+                        const { error } = await supabase.auth.signInWithPassword({ email, password });
+                        if (error) throw error;
+                    } else {
+                        const { error } = await supabase.auth.signUp({ email, password });
+                        if (error) throw error;
+                        alert('Pendaftaran berhasil! Cek email untuk konfirmasi.');
+                        setIsLogin(true);
+                    }
+                } catch (err) { setError(err.message); }
+                finally { setLoading(false); }
+            };
+            return (
+                <div className="min-h-screen flex items-center justify-center p-4">
+                    <div className="glass-card w-full max-w-md p-8">
+                        <div className="text-center mb-8"><div className="flex justify-center gap-2 text-5xl text-blue-600 mb-4"><i className="fas fa-cloud-sun"></i><i className="fas fa-book"></i></div><h1 className="text-4xl font-bold text-gray-800">SkyLedger</h1><p className="text-gray-500 mt-2">Langitkan Finansialmu</p></div>
+                        <div className="flex mb-6"><button onClick={() => setIsLogin(true)} className={`flex-1 py-2 text-center rounded-l-lg ${isLogin ? 'tab-active' : 'bg-gray-100'}`}>Masuk</button><button onClick={() => setIsLogin(false)} className={`flex-1 py-2 text-center rounded-r-lg ${!isLogin ? 'tab-active' : 'bg-gray-100'}`}>Daftar</button></div>
+                        <form onSubmit={handleSubmit}>
+                            <div className="mb-4"><label className="block text-sm font-medium text-gray-700 mb-1">Email</label><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-500" required /></div>
+                            <div className="mb-6"><label className="block text-sm font-medium text-gray-700 mb-1">Password</label><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-500" required minLength={6} /></div>
+                            {error && <p className="text-red-500 text-sm mb-4">{error}</p>}
+                            <button type="submit" className="btn-primary w-full flex items-center justify-center" disabled={loading}>{loading ? <i className="fas fa-spinner fa-spin mr-2"></i> : null}{isLogin ? 'Masuk' : 'Daftar'}</button>
+                        </form>
+                    </div>
+                </div>
+            );
+        }
+
+        function RealTimeClock() {
+            const [time, setTime] = useState(new Date());
+            useEffect(() => { const t = setInterval(() => setTime(new Date()), 1000); return () => clearInterval(t); }, []);
+            return <div className="text-sm text-gray-600">{time.toLocaleDateString('id-ID', { weekday:'long', year:'numeric', month:'long', day:'numeric' })} {time.toLocaleTimeString('id-ID')}</div>;
+        }
+
+        // ==================== NOTIFIKASI ====================
+        function NotifikasiView({ state, dispatch, onBack, onApproveRequest, onRejectRequest }) {
+            const handleHapus = (id) => { if (confirm('Hapus notifikasi ini?')) dispatch({ type: 'HAPUS_NOTIFIKASI', payload: { id } }); };
+            const getIcon = (tipe) => {
+                switch(tipe) {
+                    case 'orang': return 'fas fa-user-plus text-blue-500';
+                    case 'hutang': return 'fas fa-file-invoice-dollar text-yellow-600';
+                    case 'cicilan': return 'fas fa-hand-holding-usd text-green-600';
+                    case 'uang_saku': return 'fas fa-gift text-pink-500';
+                    case 'access_request': return 'fas fa-key text-purple-600';
+                    default: return 'fas fa-bell text-gray-500';
+                }
+            };
+            return (
+                <div className="space-y-6">
+                    <div className="flex justify-between items-center"><h2 className="text-2xl font-bold text-blue-600 flex items-center gap-2"><i className="fas fa-bell"></i> Notifikasi</h2><button onClick={onBack} className="btn-secondary text-sm"><i className="fas fa-arrow-left mr-1"></i> Kembali</button></div>
+                    <div className="card p-6">
+                        {state.notifikasiList.length === 0 ? (
+                            <div className="text-center text-gray-500 py-12"><i className="fas fa-inbox text-4xl mb-3"></i><p>Belum ada notifikasi</p></div>
+                        ) : (
+                            <div className="space-y-3 max-h-[600px] overflow-y-auto pr-1 history-list">
+                                {state.notifikasiList.map(notif => (
+                                    <div key={notif.id} className="bg-white border border-gray-100 rounded-xl p-4 shadow-sm hover:shadow-md transition-all">
+                                        <div className="flex justify-between items-start">
+                                            <div className="flex gap-3">
+                                                <div className="mt-1"><i className={`${getIcon(notif.tipe)} text-xl`}></i></div>
+                                                <div>
+                                                    <p className="text-gray-800">{notif.pesan}</p>
+                                                    <p className="text-xs text-gray-400 mt-1">{formatDate(notif.createdAt)}</p>
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                                {notif.tipe === 'access_request' && notif.status === 'pending' && (
+                                                    <>
+                                                        <button onClick={() => onApproveRequest(notif.requestId)} className="text-green-600 hover:text-green-800 text-sm"><i className="fas fa-check-circle"></i> Setujui</button>
+                                                        <button onClick={() => onRejectRequest(notif.requestId)} className="text-red-600 hover:text-red-800 text-sm"><i className="fas fa-times-circle"></i> Tolak</button>
+                                                    </>
+                                                )}
+                                                <button onClick={() => handleHapus(notif.id)} className="text-gray-400 hover:text-red-500"><i className="fas fa-trash-alt"></i></button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        // ==================== PEMASUKAN & PENGELUARAN ====================
+        function PemasukanPengeluaran({ state, dispatch, onBack }) {
+            const [showEditCash, setShowEditCash] = useState(false);
+            const [newCash, setNewCash] = useState('');
+            const [showAddIncome, setShowAddIncome] = useState(false);
+            const [incomeNominal, setIncomeNominal] = useState('');
+            const [incomeDesc, setIncomeDesc] = useState('');
+            const [incomeDate, setIncomeDate] = useState(new Date().toISOString().slice(0,10));
+            const [submitting, setSubmitting] = useState(false);
+            
+            const [showAddExpense, setShowAddExpense] = useState(false);
+            const [expenseNominal, setExpenseNominal] = useState('');
+            const [expenseDesc, setExpenseDesc] = useState('');
+            const [expenseDate, setExpenseDate] = useState(new Date().toISOString().slice(0,10));
+            const [expenseMethod, setExpenseMethod] = useState('Tunai');
+            
+            const [historyTab, setHistoryTab] = useState('income');
+            
+            const uangSakuTotal = useMemo(() => state.uangSakuList.reduce((s, i) => (i.statusTransfer === 'transfer' || i.statusTransfer === 'transferNanti') ? s + (i.nominal||0) : s, 0), [state.uangSakuList]);
+            const manualTotal = useMemo(() => state.pemasukanPengeluaran.manualIncomeEntries.reduce((s, e) => s + e.nominal, 0), [state.pemasukanPengeluaran.manualIncomeEntries]);
+            const totalIncome = uangSakuTotal + manualTotal;
+            const totalExpense = useMemo(() => state.pemasukanPengeluaran.pengeluaranList.reduce((s, e) => s + e.nominal, 0), [state.pemasukanPengeluaran.pengeluaranList]);
+            
+            const handleSetCash = () => { const val = parseFloat(newCash); if (isNaN(val) || val < 0) { alert('Masukkan nominal positif'); return; } dispatch({ type: 'SET_CURRENT_CASH', payload: { amount: val } }); setShowEditCash(false); setNewCash(''); };
+            const handleAddIncome = (e) => {
+                e.preventDefault();
+                const nom = parseFloat(incomeNominal);
+                if (isNaN(nom) || nom <= 0) { alert('Nominal harus positif'); return; }
+                if (!incomeDesc.trim()) { alert('Deskripsi harus diisi'); return; }
+                setSubmitting(true);
+                dispatch({ type: 'TAMBAH_MANUAL_INCOME', payload: { entry: { id: generateId(), nominal: nom, description: incomeDesc.trim(), date: incomeDate, createdAt: new Date().toISOString() } } });
+                setIncomeNominal(''); setIncomeDesc(''); setIncomeDate(new Date().toISOString().slice(0,10));
+                setShowAddIncome(false); setSubmitting(false);
+            };
+            const handleAddExpense = (e) => {
+                e.preventDefault();
+                const nom = parseFloat(expenseNominal);
+                if (isNaN(nom) || nom <= 0) { alert('Nominal harus positif'); return; }
+                if (!expenseDesc.trim()) { alert('Deskripsi harus diisi'); return; }
+                setSubmitting(true);
+                dispatch({ type: 'TAMBAH_MANUAL_EXPENSE', payload: { entry: { id: generateId(), nominal: nom, deskripsi: expenseDesc.trim(), metode: expenseMethod, tanggal: expenseDate, createdAt: new Date().toISOString(), tipe: 'manual' } } });
+                setExpenseNominal(''); setExpenseDesc(''); setExpenseDate(new Date().toISOString().slice(0,10)); setExpenseMethod('Tunai');
+                setShowAddExpense(false); setSubmitting(false);
+            };
+            const handleDeleteIncome = (id) => { if (confirm('Hapus pemasukan ini?')) dispatch({ type: 'HAPUS_MANUAL_INCOME', payload: { id } }); };
+            const handleDeleteExpense = (id) => { if (confirm('Hapus pengeluaran ini?')) dispatch({ type: 'HAPUS_MANUAL_EXPENSE', payload: { id } }); };
+            
+            return (
+                <div className="space-y-6">
+                    <div className="flex justify-between items-center"><h2 className="text-2xl font-bold text-green-600 flex items-center gap-2"><i className="fas fa-chart-line"></i> Pemasukan & Pengeluaran</h2><button onClick={onBack} className="btn-secondary text-sm"><i className="fas fa-arrow-left mr-1"></i> Kembali</button></div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="card p-6 border-l-4 border-green-600"><p className="text-sm text-gray-500 flex items-center gap-2"><i className="fas fa-wallet text-green-600"></i> Uang yang Dipegang</p><p className="text-3xl font-bold text-gray-800">{formatCurrency(state.pemasukanPengeluaran.currentCash)}</p><button onClick={() => setShowEditCash(true)} className="mt-3 text-sm text-blue-600"><i className="fas fa-edit mr-1"></i> Ubah</button><p className="mt-2 text-xs text-gray-400">*Diatur manual, tidak terpengaruh pemasukan</p></div>
+                        <div className="card p-6 border-l-4 border-blue-600"><p className="text-sm text-gray-500"><i className="fas fa-arrow-down text-blue-600"></i> Total Uang Diterima</p><p className="text-3xl font-bold text-gray-800">{formatCurrency(totalIncome)}</p><div className="mt-3 text-xs text-gray-500">💸 Uang Saku: {formatCurrency(uangSakuTotal)}<br />📝 Manual: {formatCurrency(manualTotal)}</div></div>
+                        <div className="card p-6 border-l-4 border-red-400"><p className="text-sm text-gray-500"><i className="fas fa-arrow-up text-red-500"></i> Total Pengeluaran</p><p className="text-3xl font-bold text-gray-800">{formatCurrency(totalExpense)}</p><p className="mt-2 text-xs text-gray-500">💸 Dari cicilan + manual</p></div>
+                    </div>
+                    <div className="flex flex-wrap justify-end gap-3">
+                        <button onClick={() => setShowAddIncome(true)} className="btn-primary flex items-center gap-2 shadow-md"><i className="fas fa-plus-circle"></i> Tambah Pemasukan Manual</button>
+                        <button onClick={() => setShowAddExpense(true)} className="btn-primary bg-red-600 hover:bg-red-700 flex items-center gap-2 shadow-md"><i className="fas fa-minus-circle"></i> Tambah Pengeluaran Manual</button>
+                    </div>
+                    
+                    <div className="flex border-b border-gray-200">
+                        <button onClick={() => setHistoryTab('income')} className={`py-2 px-4 text-sm font-medium ${historyTab === 'income' ? 'border-b-2 border-blue-600 text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}><i className="fas fa-arrow-down mr-1"></i> Pemasukan</button>
+                        <button onClick={() => setHistoryTab('expense')} className={`py-2 px-4 text-sm font-medium ${historyTab === 'expense' ? 'border-b-2 border-red-600 text-red-600' : 'text-gray-500 hover:text-gray-700'}`}><i className="fas fa-arrow-up mr-1"></i> Pengeluaran</button>
+                    </div>
+                    
+                    <div className="card p-6">
+                        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2"><i className={`fas ${historyTab === 'income' ? 'fa-history text-blue-500' : 'fa-chart-line text-red-500'}`}></i> Riwayat {historyTab === 'income' ? 'Pemasukan' : 'Pengeluaran'}</h3>
+                        <div className="space-y-3 max-h-[400px] overflow-y-auto pr-1 history-list">
+                            {historyTab === 'income' ? (
+                                <>
+                                    {state.pemasukanPengeluaran.manualIncomeEntries.map(e => (
+                                        <div key={e.id} className="bg-blue-50 border border-blue-100 rounded-xl p-4">
+                                            <div className="flex justify-between">
+                                                <div><div className="flex items-center gap-2 mb-1"><i className="fas fa-pen text-blue-600"></i><span className="font-semibold">Manual</span><span className="text-xs text-gray-500">{formatDateShort(e.date)}</span></div><p>{e.description}</p></div>
+                                                <div className="text-right"><p className="font-bold text-green-700">{formatCurrency(e.nominal)}</p><p className="text-xs text-gray-400">{formatDate(e.createdAt)}</p><button onClick={() => handleDeleteIncome(e.id)} className="text-red-500 hover:text-red-700 text-sm mt-1"><i className="fas fa-trash-alt"></i> Hapus</button></div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {state.uangSakuList.filter(i => i.statusTransfer === 'transfer' || i.statusTransfer === 'transferNanti').map(i => (
+                                        <div key={i.id} className="bg-pink-50 border border-pink-100 rounded-xl p-4">
+                                            <div className="flex justify-between">
+                                                <div><div className="flex items-center gap-2 mb-1"><i className="fas fa-gift text-pink-600"></i><span className="font-semibold">Uang Saku</span><span className="text-xs text-gray-500">{formatDateShort(i.tanggalPengisian)}</span></div><p>Penerima: {i.namaLengkap} ({i.asrama})</p><p className="text-xs text-gray-500">Dari: {i.pemberi}</p><p className="text-xs text-gray-500">Status: {i.statusTransfer === 'transfer' ? 'Transfer' : i.statusTransfer === 'transferNanti' ? 'Transfer nanti' : 'Tidak bisa transfer'}</p></div>
+                                                <div className="text-right"><p className="font-bold text-green-700">{i.nominal ? formatCurrency(i.nominal) : '-'}</p><p className="text-xs text-gray-400">{formatDate(i.createdAt)}</p></div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {state.pemasukanPengeluaran.manualIncomeEntries.length === 0 && state.uangSakuList.filter(i => i.statusTransfer === 'transfer' || i.statusTransfer === 'transferNanti').length === 0 && <div className="text-center text-gray-500 py-8"><i className="fas fa-inbox text-3xl mb-2"></i><p>Belum ada pemasukan</p></div>}
+                                </>
+                            ) : (
+                                <>
+                                    {state.pemasukanPengeluaran.pengeluaranList.map(e => (
+                                        <div key={e.id} className={`border rounded-xl p-4 ${e.tipe === 'cicilan' ? 'bg-yellow-50 border-yellow-200' : 'bg-red-50 border-red-200'}`}>
+                                            <div className="flex justify-between">
+                                                <div><div className="flex items-center gap-2 mb-1"><i className={`${e.tipe === 'cicilan' ? 'fas fa-hand-holding-usd text-yellow-600' : 'fas fa-shopping-cart text-red-600'}`}></i><span className="font-semibold">{e.tipe === 'cicilan' ? 'Cicilan Hutang' : 'Pengeluaran Manual'}</span><span className="text-xs text-gray-500">{formatDateShort(e.tanggal || e.createdAt)}</span></div><p className="text-gray-700">{e.deskripsi}</p>{e.metode && <p className="text-xs text-gray-500 mt-1">Metode: {e.metode}</p>}</div>
+                                                <div className="text-right"><p className="font-bold text-red-700">{formatCurrency(e.nominal)}</p><p className="text-xs text-gray-400">{formatDate(e.createdAt)}</p>{e.tipe === 'manual' && (<button onClick={() => handleDeleteExpense(e.id)} className="text-red-500 hover:text-red-700 text-sm mt-1"><i className="fas fa-trash-alt"></i> Hapus</button>)}</div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {state.pemasukanPengeluaran.pengeluaranList.length === 0 && <div className="text-center text-gray-500 py-8"><i className="fas fa-inbox text-3xl mb-2"></i><p>Belum ada pengeluaran</p></div>}
+                                </>
+                            )}
+                        </div>
+                    </div>
+                    
+                    {showEditCash && <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-2xl p-6 max-w-md w-full"><h3 className="text-xl font-semibold mb-4">Ubah Uang yang Dipegang</h3><div className="relative mb-4"><span className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400">Rp</span><input type="number" value={newCash} onChange={e => setNewCash(e.target.value)} className="w-full pl-10 border rounded-lg p-3" placeholder="0" min="0" /></div><div className="flex justify-end space-x-3"><button onClick={() => setShowEditCash(false)} className="btn-secondary">Batal</button><button onClick={handleSetCash} className="btn-primary">Simpan</button></div></div></div>}
+                    {showAddIncome && <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-2xl shadow-2xl overflow-hidden max-w-md w-full"><div className="bg-gradient-to-r from-green-500 to-emerald-600 px-6 py-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2 text-white"><i className="fas fa-plus-circle text-xl"></i><h3 className="text-xl font-bold">Tambah Pemasukan Manual</h3></div><button onClick={() => setShowAddIncome(false)} className="text-white/80 hover:text-white"><i className="fas fa-times text-xl"></i></button></div></div><form onSubmit={handleAddIncome} className="p-6 space-y-5"><div><label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2"><i className="fas fa-money-bill-wave text-green-600"></i> Nominal (IDR)</label><div className="relative"><span className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400">Rp</span><input type="number" value={incomeNominal} onChange={e => setIncomeNominal(e.target.value)} className="w-full pl-10 border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-green-500" placeholder="0" required min="0" /></div></div><div><label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2"><i className="fas fa-pen-alt text-blue-500"></i> Deskripsi</label><input type="text" value={incomeDesc} onChange={e => setIncomeDesc(e.target.value)} className="w-full border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-green-500" placeholder="Misal: Gaji, Bonus, Jualan" required /></div><div><label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2"><i className="fas fa-calendar-alt text-purple-500"></i> Tanggal</label><input type="date" value={incomeDate} onChange={e => setIncomeDate(e.target.value)} className="w-full border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-green-500" required /></div><div className="flex justify-end space-x-3 pt-4"><button type="button" onClick={() => setShowAddIncome(false)} className="btn-secondary px-5 py-2 rounded-xl">Batal</button><button type="submit" className="btn-primary px-5 py-2 rounded-xl flex items-center gap-2 shadow-md" disabled={submitting}>{submitting ? <i className="fas fa-spinner fa-spin"></i> : <i className="fas fa-save"></i>} Simpan</button></div></form></div></div>}
+                    {showAddExpense && <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-2xl shadow-2xl overflow-hidden max-w-md w-full"><div className="bg-gradient-to-r from-red-500 to-rose-600 px-6 py-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2 text-white"><i className="fas fa-minus-circle text-xl"></i><h3 className="text-xl font-bold">Tambah Pengeluaran Manual</h3></div><button onClick={() => setShowAddExpense(false)} className="text-white/80 hover:text-white"><i className="fas fa-times text-xl"></i></button></div></div><form onSubmit={handleAddExpense} className="p-6 space-y-5"><div><label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2"><i className="fas fa-money-bill-wave text-red-600"></i> Nominal (IDR)</label><div className="relative"><span className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400">Rp</span><input type="number" value={expenseNominal} onChange={e => setExpenseNominal(e.target.value)} className="w-full pl-10 border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-red-500" placeholder="0" required min="0" /></div></div><div><label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2"><i className="fas fa-pen-alt text-blue-500"></i> Deskripsi</label><input type="text" value={expenseDesc} onChange={e => setExpenseDesc(e.target.value)} className="w-full border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-red-500" placeholder="Misal: Belanja, Transport, dll" required /></div><div><label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2"><i className="fas fa-exchange-alt text-gray-500"></i> Metode</label><select value={expenseMethod} onChange={e => setExpenseMethod(e.target.value)} className="w-full border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-red-500"><option>Tunai</option><option>Transfer Bank</option><option>Kartu Kredit</option><option>E-Wallet</option></select></div><div><label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2"><i className="fas fa-calendar-alt text-purple-500"></i> Tanggal</label><input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} className="w-full border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-red-500" required /></div><div className="flex justify-end space-x-3 pt-4"><button type="button" onClick={() => setShowAddExpense(false)} className="btn-secondary px-5 py-2 rounded-xl">Batal</button><button type="submit" className="btn-primary bg-red-600 hover:bg-red-700 px-5 py-2 rounded-xl flex items-center gap-2 shadow-md" disabled={submitting}>{submitting ? <i className="fas fa-spinner fa-spin"></i> : <i className="fas fa-save"></i>} Simpan</button></div></form></div></div>}
+                </div>
+            );
+        }
+
+        // ==================== UANG SAKU ====================
+        function UangSakuForm({ dispatch, onBack, uangSakuList, userEmail }) {
+            const [tanggalPengisian, setTanggalPengisian] = useState(new Date().toISOString().slice(0,10));
+            const [statusTransfer, setStatusTransfer] = useState('transfer');
+            const [nominal, setNominal] = useState('');
+            const [keterangan, setKeterangan] = useState('');
+            const [errors, setErrors] = useState({});
+            const [isSubmitting, setIsSubmitting] = useState(false);
+
+            const validate = () => {
+                const newErrors = {};
+                if (!tanggalPengisian) newErrors.tanggalPengisian = 'Tanggal harus diisi';
+                if (statusTransfer === 'transfer' || statusTransfer === 'transferNanti') {
+                    const nominalNum = parseFloat(nominal);
+                    if (!nominal) newErrors.nominal = 'Nominal transfer harus diisi';
+                    else if (isNaN(nominalNum) || nominalNum <= 0) newErrors.nominal = 'Nominal harus angka positif';
+                } else if (statusTransfer === 'tidakBisaTransfer') {
+                    if (!keterangan.trim()) newErrors.keterangan = 'Keterangan wajib diisi';
+                }
+                setErrors(newErrors);
+                return Object.keys(newErrors).length === 0;
+            };
+
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                if (!validate()) return;
+                setIsSubmitting(true);
+                const newEntry = { id: generateId(), namaLengkap: "Muhammad Noval Aldiansyah", asrama: "Gubuk Tengah PP Ngalah", pemberi: userEmail, tanggalPengisian, statusTransfer, nominal: statusTransfer !== 'tidakBisaTransfer' ? parseFloat(nominal) : null, keterangan: statusTransfer === 'tidakBisaTransfer' ? keterangan : null, createdAt: new Date().toISOString() };
+                dispatch({ type: 'TAMBAH_UANG_SAKU', payload: { data: newEntry } });
+                setTanggalPengisian(new Date().toISOString().slice(0,10)); setStatusTransfer('transfer'); setNominal(''); setKeterangan(''); setErrors({}); setIsSubmitting(false);
+            };
+            const getRadioClass = (value) => `flex-1 flex items-center justify-center gap-2 p-3 rounded-xl border-2 transition-all cursor-pointer ${statusTransfer === value ? 'border-blue-600 bg-blue-50 text-blue-800 shadow-sm' : 'border-gray-200 bg-white text-gray-600 hover:border-blue-300'}`;
+            const badge = (status) => { if (status === 'transfer') return { label: 'Transfer', icon: 'fa-check-circle', color: 'bg-green-100 text-green-800 border-green-200' }; if (status === 'transferNanti') return { label: 'Transfer nanti', icon: 'fa-clock', color: 'bg-yellow-100 text-yellow-800 border-yellow-200' }; return { label: 'Tidak bisa transfer', icon: 'fa-ban', color: 'bg-red-100 text-red-800 border-red-200' }; };
+            return (
+                <div className="space-y-6">
+                    <div className="card p-6"><div className="flex justify-between items-center mb-6 border-b pb-3"><h2 className="text-2xl font-bold text-pink-600 flex items-center gap-2"><i className="fas fa-gift"></i> Formulir Uang Saku</h2><button onClick={onBack} className="btn-secondary text-sm"><i className="fas fa-arrow-left mr-1"></i> Kembali</button></div>
+                    <div className="recipient-card rounded-xl p-5 mb-6 shadow-sm"><div className="flex items-start gap-3"><div className="bg-green-100 p-3 rounded-full"><i className="fas fa-user-graduate text-green-600 text-xl"></i></div><div className="flex-1"><h3 className="font-semibold text-gray-800 flex items-center gap-2"><span>Penerima Uang Saku</span><span className="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full">Tetap</span></h3><p className="text-gray-800 font-medium text-lg mt-1">Muhammad Noval Aldiansyah</p><div className="flex items-center gap-2 mt-1 text-gray-600 text-sm"><i className="fas fa-building"></i><span>Asrama: Gubuk Tengah PP Ngalah</span></div><p className="text-xs text-gray-500 mt-2 flex items-center gap-1"><i className="fas fa-info-circle"></i> Penerima sudah ditentukan secara default</p></div></div></div>
+                    <form onSubmit={handleSubmit} className="space-y-5"><div><label className="block text-sm font-medium text-gray-700 mb-1"><i className="fas fa-calendar-alt mr-2 text-gray-400"></i>Tanggal Pengisian <span className="text-red-500">*</span></label><input type="date" value={tanggalPengisian} onChange={(e) => setTanggalPengisian(e.target.value)} className={`w-full border rounded-lg p-3 focus:ring-2 focus:ring-pink-500 ${errors.tanggalPengisian ? 'border-red-500' : 'border-gray-300'}`} />{errors.tanggalPengisian && <p className="text-red-500 text-xs mt-1">{errors.tanggalPengisian}</p>}</div>
+                    <div><label className="block text-sm font-medium text-gray-700 mb-2"><i className="fas fa-exchange-alt mr-2 text-gray-400"></i>Status Transferan <span className="text-red-500">*</span></label><div className="flex flex-col sm:flex-row gap-3"><div className={getRadioClass('transfer')} onClick={() => setStatusTransfer('transfer')}><i className="fas fa-check-circle"></i><span>Transfer</span></div><div className={getRadioClass('transferNanti')} onClick={() => setStatusTransfer('transferNanti')}><i className="fas fa-clock"></i><span>Transfernya nanti</span></div><div className={getRadioClass('tidakBisaTransfer')} onClick={() => setStatusTransfer('tidakBisaTransfer')}><i className="fas fa-ban"></i><span>Tidak bisa transfer</span></div></div></div>
+                    {(statusTransfer === 'transfer' || statusTransfer === 'transferNanti') && (<div><label className="block text-sm font-medium text-gray-700 mb-1"><i className="fas fa-money-bill-wave mr-2 text-gray-400"></i>Nominal Transfer (IDR) <span className="text-red-500">*</span></label><div className="relative"><span className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400">Rp</span><input type="number" value={nominal} onChange={e => setNominal(e.target.value)} className={`w-full pl-10 border rounded-lg p-3 focus:ring-2 focus:ring-pink-500 ${errors.nominal ? 'border-red-500' : 'border-gray-300'}`} placeholder="0" min="0" /></div>{errors.nominal && <p className="text-red-500 text-xs mt-1">{errors.nominal}</p>}</div>)}
+                    {statusTransfer === 'tidakBisaTransfer' && (<div><label className="block text-sm font-medium text-gray-700 mb-1"><i className="fas fa-comment mr-2 text-gray-400"></i>Keterangan <span className="text-red-500">*</span></label><textarea rows="3" value={keterangan} onChange={e => setKeterangan(e.target.value)} className={`w-full border rounded-lg p-3 focus:ring-2 focus:ring-pink-500 ${errors.keterangan ? 'border-red-500' : 'border-gray-300'}`} placeholder="Alasan tidak bisa transfer..."></textarea>{errors.keterangan && <p className="text-red-500 text-xs mt-1">{errors.keterangan}</p>}</div>)}
+                    <div className="flex justify-end space-x-3 pt-4 border-t"><button type="button" onClick={onBack} className="btn-secondary px-6 py-2">Batal</button><button type="submit" className="btn-primary px-6 py-2 flex items-center gap-2" disabled={isSubmitting}>{isSubmitting ? <i className="fas fa-spinner fa-spin"></i> : <i className="fas fa-paper-plane"></i>} Kirim & Simpan</button></div></form>
+                    <div className="mt-4 text-xs text-gray-400 text-center border-t pt-3"><i className="fas fa-database mr-1"></i> Data disimpan langsung ke database Supabase.</div></div>
+                    {uangSakuList.length > 0 && (<div className="card p-6"><div className="flex items-center gap-2 mb-5"><i className="fas fa-history text-pink-500 text-xl"></i><h3 className="text-xl font-semibold text-gray-800">Riwayat Uang Saku</h3><span className="ml-2 bg-pink-100 text-pink-700 text-xs px-2 py-1 rounded-full">{uangSakuList.length} entri</span></div><div className="space-y-3 max-h-[500px] overflow-y-auto pr-1 history-list">{uangSakuList.map(item => { const b = badge(item.statusTransfer); return (<div key={item.id} className="bg-white border border-gray-100 rounded-xl p-4 shadow-sm hover:shadow-md"><div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3"><div className="flex-1"><div className="flex flex-wrap items-center gap-2 mb-2"><span className="font-bold text-gray-800 text-lg">{item.namaLengkap}</span><span className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full border ${b.color}`}><i className={`fas ${b.icon} text-xs`}></i> {b.label}</span></div><div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm"><div className="flex items-center text-gray-600"><i className="fas fa-calendar-alt w-5 text-gray-400"></i><span className="ml-1">{formatDateShort(item.tanggalPengisian)}</span></div><div className="flex items-center text-gray-600"><i className="fas fa-user w-5 text-blue-500"></i><span className="ml-1">Pemberi: {item.pemberi}</span></div>{item.asrama && <div className="flex items-center text-gray-600"><i className="fas fa-building w-5 text-gray-400"></i><span className="ml-1">Asrama: {item.asrama}</span></div>}{item.statusTransfer !== 'tidakBisaTransfer' && item.nominal && <div className="flex items-center text-gray-600"><i className="fas fa-money-bill-wave w-5 text-green-500"></i><span className="ml-1 font-medium text-green-700">{formatCurrency(item.nominal)}</span></div>}{item.statusTransfer === 'tidakBisaTransfer' && item.keterangan && <div className="flex items-start text-gray-600 sm:col-span-2"><i className="fas fa-comment w-5 text-gray-400 mt-0.5"></i><span className="ml-1 text-gray-500 italic">{item.keterangan}</span></div>}<div className="flex items-center text-xs text-gray-400 sm:col-span-2"><i className="fas fa-clock w-5"></i><span className="ml-1">Dicatat: {formatDate(item.createdAt)}</span></div></div></div><button onClick={() => { if (confirm('Hapus riwayat ini?')) dispatch({ type: 'HAPUS_UANG_SAKU', payload: { id: item.id } }); }} className="text-gray-400 hover:text-red-500 transition-colors" title="Hapus"><i className="fas fa-trash-alt text-lg"></i></button></div></div>);})}</div></div>)}
+                </div>
+            );
+        }
+
+        // ==================== TENTANG APLIKASI ====================
+        function TentangAplikasi({ onBack }) {
+            return (
+                <div className="card p-8">
+                    <div className="flex justify-between items-center mb-6 border-b pb-3">
+                        <h2 className="text-2xl font-bold text-blue-600 flex items-center gap-3"><i className="fas fa-cloud-sun"></i> SkyLedger</h2>
+                        <button onClick={onBack} className="btn-secondary text-sm"><i className="fas fa-arrow-left mr-1"></i> Kembali</button>
+                    </div>
+                    <div className="space-y-6">
+                        <p className="text-gray-700 leading-relaxed text-base"><span className="font-semibold text-blue-700">SkyLedger</span> hadir sebagai solusi cerdas untuk mengelola hutang piutang pribadi Anda. Kami memahami bahwa urusan keuangan seringkali menjadi momok yang membingungkan – siapa berhutang, berapa nominalnya, sudah dibayar atau belum? Dengan SkyLedger, semua itu tersaji rapi dalam satu genggaman. Dirancang dengan filosofi <span className="italic">"Langitkan Finansialmu"</span>, aplikasi ini membantu Anda mencatat, melacak, dan mengelola setiap transaksi hutang dengan mudah, transparan, dan profesional.</p>
+                        <p className="text-gray-700 leading-relaxed">Tak hanya itu, SkyLedger terus berkembang. Kini hadir fitur <span className="font-semibold">Uang Saku</span> yang terintegrasi dengan <span className="font-semibold"> Pemasukan & Pengeluaran</span>, serta <span className="font-semibold">Notifikasi</span> pintar yang memberi tahu setiap perubahan penting. Semua data Anda tersimpan aman di cloud Supabase, sehingga dapat diakses kapan saja dan hanya oleh Anda.</p>
+                        <div className="grid md:grid-cols-2 gap-5 mt-4">
+                            <div className="bg-gradient-to-br from-blue-50 to-indigo-50 p-5 rounded-xl shadow-sm hover:shadow-md transition"><div className="flex items-center gap-3 mb-3"><i className="fas fa-hand-holding-usd text-blue-600 text-2xl"></i><h3 className="font-bold text-gray-800 text-lg">Manajemen Hutang</h3></div><p className="text-sm text-gray-600">Catat hutang dengan detail, cicilan, dan riwayat pembayaran. Setiap pihak memiliki QR code unik untuk berbagi data dengan mudah.</p></div>
+                            <div className="bg-gradient-to-br from-purple-50 to-pink-50 p-5 rounded-xl shadow-sm hover:shadow-md transition"><div className="flex items-center gap-3 mb-3"><i className="fas fa-qrcode text-purple-600 text-2xl"></i><h3 className="font-bold text-gray-800 text-lg">QR Code & Scan</h3></div><p className="text-sm text-gray-600">Setiap pihak yang terdaftar memiliki QR code. Cukup scan untuk menambahkan data pihak dengan cepat dan akurat.</p></div>
+                            <div className="bg-gradient-to-br from-amber-50 to-orange-50 p-5 rounded-xl shadow-sm hover:shadow-md transition"><div className="flex items-center gap-3 mb-3"><i className="fas fa-shield-alt text-amber-600 text-2xl"></i><h3 className="font-bold text-gray-800 text-lg">Keamanan & Privasi</h3></div><p className="text-sm text-gray-600">Login dengan email dan password melalui Supabase Auth. Data Anda terenkripsi dan hanya dapat diakses oleh akun Anda sendiri.</p></div>
+                            <div className="bg-gradient-to-br from-green-50 to-emerald-50 p-5 rounded-xl shadow-sm hover:shadow-md transition"><div className="flex items-center gap-3 mb-3"><i className="fas fa-gift text-green-600 text-2xl"></i><h3 className="font-bold text-gray-800 text-lg">Uang Saku</h3></div><p className="text-sm text-gray-600">Formulir pencatatan uang saku dengan penerima tetap <span className="font-semibold">Muhammad Noval Aldiansyah</span> (Gubuk Tengah PP Ngalah). Pemberi adalah akun yang sedang login – setiap admin atau pengguna terdaftar bisa memberikan.</p></div>
+                            <div className="bg-gradient-to-br from-blue-50 to-cyan-50 p-5 rounded-xl shadow-sm hover:shadow-md transition"><div className="flex items-center gap-3 mb-3"><i className="fas fa-chart-line text-blue-600 text-2xl"></i><h3 className="font-bold text-gray-800 text-lg">Pemasukan & Pengeluaran</h3></div><p className="text-sm text-gray-600">Total uang diterima dari uang saku + pemasukan manual. Pengeluaran otomatis tercatat saat membayar hutang, dan Anda juga bisa menambah pengeluaran manual. Semua riwayat dapat dihapus (kecuali cicilan otomatis).</p></div>
+                            <div className="bg-gradient-to-br from-red-50 to-rose-50 p-5 rounded-xl shadow-sm hover:shadow-md transition"><div className="flex items-center gap-3 mb-3"><i className="fas fa-bell text-red-600 text-2xl"></i><h3 className="font-bold text-gray-800 text-lg">Notifikasi</h3></div><p className="text-sm text-gray-600">Dapatkan notifikasi realtime untuk setiap aktivitas: penambahan pihak, hutang baru, cicilan, serta pemberian uang saku. Pantau semua kejadian dalam satu tempat.</p></div>
+                        </div>
+                        <div className="bg-gray-50 p-4 rounded-xl text-sm text-gray-600 flex flex-col sm:flex-row justify-between items-center gap-3 text-center"><span className="font-mono">Versi 6.0.0 | © 2026 SkyLedger</span><span className="text-xs text-green-600"><i className="fas fa-check-circle"></i> Update: Maret 2026 – Filter & hapus riwayat, keamanan RLS siap pakai</span></div>
+                        <div className="text-center text-gray-400 text-xs border-t pt-4 mt-2"><i className="fas fa-code-branch mr-1"></i> Update: Maret 2026 – Responsif di semua perangkat, fitur lengkap.</div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ==================== KOMPONEN HUTANG ====================
+        function ModalBarcode({ orang, onClose }) {
+            const ref = useRef();
+            useEffect(() => {
+                if (ref.current && orang && typeof qrcode !== 'undefined') {
+                    const data = JSON.stringify({ id: orang.id, nama: orang.nama, hutang: orang.hutang.map(h => ({ idHutang: h.idHutang, totalHutang: h.totalHutang, tanggal: h.tanggal, deskripsi: h.deskripsi, cicilan: h.cicilan })) });
+                    const qr = qrcode(0, 'M');
+                    qr.addData(data);
+                    qr.make();
+                    ref.current.innerHTML = qr.createImgTag(4, 0);
+                }
+            }, [orang]);
+            const totalHutang = orang.hutang.reduce((s, h) => s + h.totalHutang, 0);
+            const totalCicilan = orang.hutang.reduce((s, h) => s + h.cicilan.reduce((t, c) => t + c.jumlah, 0), 0);
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-2xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto"><h3 className="text-xl font-semibold mb-4">Barcode {orang.nama}</h3><div className="flex flex-col md:flex-row gap-6"><div className="flex justify-center md:w-1/2"><div ref={ref}></div></div><div className="md:w-1/2 space-y-3"><h4 className="font-semibold">Data dalam QR Code</h4><p><span className="font-medium">Nama:</span> {orang.nama}</p><p><span className="font-medium">Total Hutang:</span> {formatCurrency(totalHutang)}</p><p><span className="font-medium">Total Cicilan:</span> {formatCurrency(totalCicilan)}</p><p><span className="font-medium">Sisa:</span> {formatCurrency(totalHutang - totalCicilan)}</p><p><span className="font-medium">Jumlah Hutang:</span> {orang.hutang.length}</p></div></div><div className="flex justify-end mt-6"><button onClick={onClose} className="btn-primary">Tutup</button></div></div></div>
+            );
+        }
+
+        function ModalScanner({ onClose, onScanResult }) {
+            const videoRef = useRef();
+            const canvasRef = useRef();
+            const [scanning, setScanning] = useState(true);
+            const [error, setError] = useState('');
+            useEffect(() => {
+                let stream = null;
+                if (scanning) {
+                    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+                        .then(s => { stream = s; if (videoRef.current) { videoRef.current.srcObject = s; videoRef.current.play(); requestAnimationFrame(tick); } })
+                        .catch(() => { setError('Tidak dapat mengakses kamera.'); setScanning(false); });
+                }
+                return () => { if (stream) stream.getTracks().forEach(t => t.stop()); };
+                function tick() {
+                    if (!scanning) return;
+                    if (videoRef.current && videoRef.current.readyState === videoRef.current.HAVE_ENOUGH_DATA) {
+                        const canvas = canvasRef.current;
+                        const video = videoRef.current;
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                        const code = jsQR(img.data, canvas.width, canvas.height);
+                        if (code) { 
+                            setScanning(false); 
+                            onScanResult(code.data); 
+                        } else requestAnimationFrame(tick);
+                    } else requestAnimationFrame(tick);
+                }
+            }, [scanning, onScanResult]);
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-2xl p-6 max-w-md w-full"><h3 className="text-xl font-semibold mb-4">Pindai Barcode</h3>{error && <p className="text-red-500 text-sm mb-4">{error}</p>}<video ref={videoRef} className="w-full rounded-lg mb-4" autoPlay playsInline></video><canvas ref={canvasRef} className="hidden"></canvas><div className="flex justify-end"><button onClick={onClose} className="btn-secondary">Batal</button></div></div></div>
+            );
+        }
+
+        function ModalCicil({ orang, hutang, onClose, onBayar }) {
+            const [jumlah, setJumlah] = useState('');
+            const [namaPembayar, setNamaPembayar] = useState('');
+            const [metode, setMetode] = useState('Langsung');
+            const [nomorRef, setNomorRef] = useState('');
+            const [tanggalBayar, setTanggalBayar] = useState(new Date().toISOString().slice(0,10));
+            const [jamBayar, setJamBayar] = useState('');
+            const [tipe, setTipe] = useState('cicil');
+            const [error, setError] = useState('');
+            const totalCicilan = hutang.cicilan.reduce((s,c) => s + c.jumlah, 0);
+            const sisa = hutang.totalHutang - totalCicilan;
+            useEffect(() => { if (tipe === 'lunas') setJumlah(sisa.toString()); else setJumlah(''); }, [tipe, sisa]);
+            const bayar = () => {
+                setError('');
+                const nominal = parseFloat(jumlah);
+                if (!nominal || nominal <= 0) return setError('Nominal valid');
+                if (tipe === 'lunas' && nominal !== sisa) return setError('Jumlah harus sama dengan sisa hutang');
+                if (tipe === 'cicil' && nominal > sisa) return setError('Cicilan melebihi sisa');
+                if (!namaPembayar.trim()) return setError('Nama pembayar harus diisi');
+                if (metode === 'Transfer Bank') { if (!nomorRef.trim()) return setError('Nomor referensi harus diisi'); if (!jamBayar) return setError('Jam pembayaran wajib diisi'); }
+                let tgl = tanggalBayar;
+                if (jamBayar) tgl = new Date(tanggalBayar + 'T' + jamBayar).toISOString();
+                onBayar(orang.id, hutang.idHutang, nominal, tgl, namaPembayar, metode, nomorRef);
+                onClose();
+            };
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 overflow-y-auto"><div className="bg-white rounded-2xl p-6 max-w-lg w-full"><div className="flex items-center gap-3 mb-4"><i className="fas fa-money-bill-wave text-2xl text-green-600"></i><h3 className="text-xl font-semibold">Pembayaran Hutang</h3></div><div className="grid grid-cols-3 gap-3 mb-6"><div className="bg-blue-50 p-3 rounded-xl text-center"><i className="fas fa-file-invoice text-blue-600"></i><p className="text-xs text-gray-500">Total</p><p className="font-bold">{formatCurrency(hutang.totalHutang)}</p></div><div className="bg-green-50 p-3 rounded-xl text-center"><i className="fas fa-check-circle text-green-600"></i><p className="text-xs text-gray-500">Dibayar</p><p className="font-bold">{formatCurrency(totalCicilan)}</p></div><div className="bg-orange-50 p-3 rounded-xl text-center"><i className="fas fa-hourglass-half text-orange-600"></i><p className="text-xs text-gray-500">Sisa</p><p className="font-bold">{formatCurrency(sisa)}</p></div></div>{error && <div className="bg-red-50 text-red-600 p-3 rounded-lg mb-4"><i className="fas fa-exclamation-circle mr-2"></i>{error}</div>}<div className="space-y-4"><div><label className="block text-sm font-medium text-gray-700 mb-2">Tipe Pembayaran</label><div className="flex gap-4"><label className="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="radio" value="cicil" checked={tipe === 'cicil'} onChange={() => setTipe('cicil')} /><i className="fas fa-coins text-blue-600"></i> Cicil</label><label className="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="radio" value="lunas" checked={tipe === 'lunas'} onChange={() => setTipe('lunas')} /><i className="fas fa-check-double text-green-600"></i> Lunas</label></div></div><div><label className="block text-sm font-medium text-gray-700 mb-1">Nama Pembayar</label><div className="relative"><i className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 fas fa-user-circle"></i><input type="text" value={namaPembayar} onChange={e => setNamaPembayar(e.target.value)} className="border rounded-lg pl-10 pr-3 py-2 w-full" placeholder="Nama" /></div></div><div><label className="block text-sm font-medium text-gray-700 mb-1">Metode</label><select value={metode} onChange={e => setMetode(e.target.value)} className="border rounded-lg p-2 w-full"><option>Langsung</option><option>Transfer Bank</option></select></div>{metode === 'Transfer Bank' && <div><label className="block text-sm font-medium text-gray-700 mb-1">No. Referensi</label><input type="text" value={nomorRef} onChange={e => setNomorRef(e.target.value)} className="border rounded-lg p-2 w-full" placeholder="Nomor referensi" /></div>}<div className="grid grid-cols-2 gap-4"><div><label className="block text-sm font-medium text-gray-700 mb-1">Tanggal Bayar</label><input type="date" value={tanggalBayar} onChange={e => setTanggalBayar(e.target.value)} className="border rounded-lg p-2 w-full" /></div><div><label className="block text-sm font-medium text-gray-700 mb-1">Jam Bayar</label><input type="time" value={jamBayar} onChange={e => setJamBayar(e.target.value)} className="border rounded-lg p-2 w-full" /></div></div><div><label className="block text-sm font-medium text-gray-700 mb-1">Jumlah</label><input type="number" value={jumlah} onChange={e => setJumlah(e.target.value)} disabled={tipe === 'lunas'} className="border rounded-lg p-2 w-full" placeholder="Nominal" /></div></div><div className="flex justify-end space-x-3 mt-8"><button onClick={onClose} className="btn-secondary">Batal</button><button onClick={bayar} className="btn-primary">Bayar</button></div></div></div>
+            );
+        }
+
+        function ModalEditHutang({ orang, hutang, onClose, onEdit }) {
+            const [total, setTotal] = useState(hutang.totalHutang);
+            const [deskripsi, setDeskripsi] = useState(hutang.deskripsi || '');
+            const totalCicilan = hutang.cicilan.reduce((s,c) => s + c.jumlah, 0);
+            const update = () => { if (total < totalCicilan) alert('Total baru tidak boleh kurang dari cicilan yang sudah dibayar'); else { onEdit(orang.id, hutang.idHutang, total, deskripsi); onClose(); } };
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-2xl p-6 max-w-md w-full"><h3 className="text-xl font-semibold mb-4">Edit Hutang</h3><p className="mb-2 text-sm">Total Cicilan: {formatCurrency(totalCicilan)}</p><input type="number" value={total} onChange={e => setTotal(e.target.value)} className="border rounded-lg p-3 w-full mb-3" /><input type="text" value={deskripsi} onChange={e => setDeskripsi(e.target.value)} className="border rounded-lg p-3 w-full mb-4" placeholder="Deskripsi" /><div className="flex justify-end space-x-2"><button onClick={onClose} className="btn-secondary">Batal</button><button onClick={update} className="btn-primary">Simpan</button></div></div></div>
+            );
+        }
+
+        function RingkasanHutang({ orangList }) {
+            const totalHutang = orangList.reduce((s, o) => s + o.hutang.reduce((t, h) => t + h.totalHutang, 0), 0);
+            const totalCicilan = orangList.reduce((s, o) => s + o.hutang.reduce((t, h) => t + h.cicilan.reduce((c, c2) => c + c2.jumlah, 0), 0), 0);
+            return (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                    <div className="card p-6 border-l-4 border-blue-800"><p className="text-sm text-gray-500">Total Hutang</p><p className="text-2xl font-bold">{formatCurrency(totalHutang)}</p></div>
+                    <div className="card p-6 border-l-4 border-green-700"><p className="text-sm text-gray-500">Total Cicilan Dibayar</p><p className="text-2xl font-bold">{formatCurrency(totalCicilan)}</p></div>
+                    <div className="card p-6 border-l-4 border-orange-600"><p className="text-sm text-gray-500">Sisa Hutang</p><p className="text-2xl font-bold">{formatCurrency(totalHutang - totalCicilan)}</p></div>
+                </div>
+            );
+        }
+
+        function ModalEditNama({ orang, onClose, onEdit }) {
+            const [nama, setNama] = useState(orang.nama);
+            const update = () => { if (nama.trim()) { onEdit(orang.id, nama.trim()); onClose(); } else alert('Nama tidak boleh kosong'); };
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><div className="bg-white rounded-2xl p-6 max-w-md w-full"><h3 className="text-xl font-semibold mb-4">Edit Nama Pihak</h3><input type="text" value={nama} onChange={e => setNama(e.target.value)} className="border rounded-lg p-3 w-full mb-4" /><div className="flex justify-end space-x-2"><button onClick={onClose} className="btn-secondary">Batal</button><button onClick={update} className="btn-primary">Simpan</button></div></div></div>
+            );
+        }
+
+        function DetailOrang({ orang, dispatch, onTambahHutang, onCicil, onEditHutang, onHapusHutang }) {
+            const [showForm, setShowForm] = useState(false);
+            const [total, setTotal] = useState('');
+            const [tanggal, setTanggal] = useState(new Date().toISOString().slice(0,10));
+            const [deskripsi, setDeskripsi] = useState('');
+            const [expanded, setExpanded] = useState([]);
+            const addHutang = (e) => { e.preventDefault(); const val = parseFloat(total); if (val && val > 0) { onTambahHutang(orang.id, val, tanggal, deskripsi); setTotal(''); setTanggal(new Date().toISOString().slice(0,10)); setDeskripsi(''); setShowForm(false); } else alert('Masukkan nominal valid'); };
+            const toggle = (id) => setExpanded(expanded.includes(id) ? expanded.filter(x => x !== id) : [...expanded, id]);
+            const getStatus = (h) => h.cicilan.reduce((s,c) => s + c.jumlah, 0) >= h.totalHutang ? 'Lunas' : 'Belum Lunas';
+            return (
+                <div className="space-y-6">
+                    <div className="flex justify-between items-center"><h2 className="text-2xl font-bold text-gray-800">{orang.nama}</h2><button onClick={() => setShowForm(!showForm)} className="btn-primary"><i className="fas fa-plus mr-2"></i>Tambah Hutang</button></div>
+                    {showForm && <div className="card p-4"><form onSubmit={addHutang} className="grid grid-cols-1 md:grid-cols-3 gap-4"><input type="number" placeholder="Total Hutang" value={total} onChange={e => setTotal(e.target.value)} className="border rounded-lg p-2" required /><input type="date" value={tanggal} onChange={e => setTanggal(e.target.value)} className="border rounded-lg p-2" required /><input type="text" placeholder="Deskripsi" value={deskripsi} onChange={e => setDeskripsi(e.target.value)} className="border rounded-lg p-2" /><button type="submit" className="btn-primary md:col-span-3">Simpan Hutang</button></form></div>}
+                    {orang.hutang.length === 0 ? <div className="card p-8 text-center text-gray-500">Belum ada hutang.</div> : orang.hutang.map(h => {
+                        const totalCicilan = h.cicilan.reduce((s,c) => s + c.jumlah, 0);
+                        const sisa = h.totalHutang - totalCicilan;
+                        const status = getStatus(h);
+                        const sorted = [...h.cicilan].sort((a,b) => new Date(b.tanggalDibuat) - new Date(a.tanggalDibuat));
+                        const showAll = expanded.includes(h.idHutang);
+                        const shown = showAll ? sorted : sorted.slice(0,1);
+                        return (
+                            <div key={h.idHutang} className="card p-5 mb-4">
+                                <div className="flex flex-wrap justify-between items-start mb-4"><div><p className="text-sm text-gray-500">Tanggal Hutang: {formatDateOnly(h.tanggal)}</p><p className="text-xl font-semibold">{formatCurrency(h.totalHutang)}</p>{h.deskripsi && <p className="text-sm text-gray-600">{h.deskripsi}</p>}</div><div className="flex items-center space-x-2"><span className={`px-3 py-1 rounded-full text-xs font-medium ${status === 'Lunas' ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>{status}</span><button onClick={() => onEditHutang(orang, h)} className="text-gray-400 hover:text-blue-600"><i className="fas fa-edit"></i></button><button onClick={() => { if (confirm('Hapus hutang ini?')) onHapusHutang(orang.id, h.idHutang); }} className="text-gray-400 hover:text-red-600"><i className="fas fa-trash"></i></button></div></div>
+                                <div className="grid grid-cols-3 gap-3 bg-gray-50 p-3 rounded-lg mb-4"><div><p className="text-xs text-gray-500">Total Cicilan</p><p className="font-semibold">{formatCurrency(totalCicilan)}</p></div><div><p className="text-xs text-gray-500">Sisa Hutang</p><p className="font-semibold text-orange-600">{formatCurrency(sisa)}</p></div><div className="flex items-end justify-end"><button onClick={() => onCicil(orang, h)} className="btn-primary text-sm py-1 px-3" disabled={status === 'Lunas'}><i className="fas fa-money-bill-wave"></i> Bayar</button></div></div>
+                                {h.cicilan.length > 0 && <div><h4 className="font-semibold text-gray-700 mb-3">Riwayat Transaksi</h4><div className="space-y-3">{shown.map(c => <div key={c.idTransaksi} className="bg-gray-50 p-4 rounded-lg"><div className="grid grid-cols-2 gap-3 mb-2"><div><p className="text-xs text-gray-400">Dibuat</p><p className="text-sm font-medium">{formatDate(c.tanggalDibuat)}</p></div><div><p className="text-xs text-gray-400">Dibayar</p><p className="text-sm font-medium">{formatDate(c.tanggalDibayar)}</p></div></div><div className="flex justify-between items-center mb-1"><span className="font-mono text-xs text-gray-400">#{c.idTransaksi.slice(-8)}</span><span className="text-green-600 text-xs bg-green-100 px-2 py-0.5 rounded-full">BERHASIL</span></div><div className="grid grid-cols-2 gap-2 text-sm"><div><p className="text-gray-500">Nominal</p><p className="font-bold text-blue-800">{formatCurrency(c.jumlah)}</p></div><div><p className="text-gray-500">Pembayar</p><p>{c.namaPembayar}</p></div><div><p className="text-gray-500">Metode</p><p>{c.metode === 'Transfer Bank' ? <><i className="fas fa-university mr-1"></i> Transfer Bank</> : <><i className="fas fa-hand-holding-usd mr-1"></i> Langsung</>}</p></div>{c.metode === 'Transfer Bank' && <div><p className="text-gray-500">No. Referensi</p><p className="font-mono text-xs bg-gray-100 p-1 rounded">{c.nomorReferensiBank}</p></div>}</div><div className="grid grid-cols-2 gap-2 text-sm mt-2 pt-2 border-t"><div><p className="text-gray-500">Saldo Sebelum</p><p>{formatCurrency(c.saldoSebelum)}</p></div><div><p className="text-gray-500">Saldo Sesudah</p><p>{formatCurrency(c.saldoSesudah)}</p></div></div></div>)}</div>{sorted.length > 1 && <div className="text-center mt-3"><button onClick={() => toggle(h.idHutang)} className="text-blue-600 text-sm">{showAll ? 'Tampilkan sedikit' : 'Lihat semua riwayat'}</button></div>}</div>}
+                            </div>
+                        );
+                    })}
+                </div>
+            );
+        }
+
+        // ==================== KOMPONEN KELOLA AKSES ====================
+        function ManageAccess({ user, onBack, onRefresh }) {
+            const [sharedUsers, setSharedUsers] = useState([]);
+            const [accessRequests, setAccessRequests] = useState([]);
+            const [showQR, setShowQR] = useState(false);
+            const [qrToken, setQrToken] = useState('');
+            const [qrImage, setQrImage] = useState('');
+            const [loading, setLoading] = useState(true);
+            const [submitting, setSubmitting] = useState(false);
+
+            const loadData = async () => {
+                setLoading(true);
+                try {
+                    const { data: shares, error: sharesErr } = await supabase.from('shared_access').select('viewer_id, created_at').eq('owner_id', user.id);
+                    if (sharesErr) throw sharesErr;
+                    const viewerIds = shares.map(s => s.viewer_id);
+                    let viewers = [];
+                    if (viewerIds.length) {
+                        const { data: profiles, error: profErr } = await supabase.from('auth.users').select('id, email').in('id', viewerIds);
+                        if (!profErr && profiles) viewers = profiles.map(p => ({ ...p, created_at: shares.find(s => s.viewer_id === p.id).created_at }));
+                    }
+                    setSharedUsers(viewers);
+
+                    const { data: requests, error: reqErr } = await supabase.from('access_requests').select('id, token, requester_id, created_at').eq('owner_id', user.id).eq('status', 'pending');
+                    if (reqErr) throw reqErr;
+                    const reqIds = requests.map(r => r.requester_id).filter(id => id);
+                    let reqDetails = [];
+                    if (reqIds.length) {
+                        const { data: reqProfiles, error: reqProfErr } = await supabase.from('auth.users').select('id, email').in('id', reqIds);
+                        if (!reqProfErr && reqProfiles) reqDetails = requests.map(r => ({ ...r, email: reqProfiles.find(p => p.id === r.requester_id)?.email || 'Unknown' }));
+                        else reqDetails = requests.map(r => ({ ...r, email: 'Unknown' }));
+                    } else reqDetails = requests.map(r => ({ ...r, email: null }));
+                    setAccessRequests(reqDetails);
+                } catch (err) { console.error(err); }
+                finally { setLoading(false); }
+            };
+            useEffect(() => { loadData(); }, [user]);
+
+            const generateQR = async () => {
+                setSubmitting(true);
+                try {
+                    const token = generateId() + '-' + Math.random().toString(36).substr(2, 16);
+                    const { error } = await supabase.from('access_requests').insert({ token, owner_id: user.id, status: 'pending', requester_id: null });
+                    if (error) throw error;
+                    setQrToken(token);
+                    const qr = qrcode(0, 'M');
+                    qr.addData(token);
+                    qr.make();
+                    setQrImage(qr.createImgTag(4, 0));
+                    setShowQR(true);
+                } catch (err) { alert('Gagal membuat QR: ' + err.message); }
+                finally { setSubmitting(false); }
+            };
+
+            const revokeAccess = async (viewerId) => {
+                if (!confirm('Cabut akses pengguna ini?')) return;
+                try {
+                    const { error } = await supabase.from('shared_access').delete().eq('owner_id', user.id).eq('viewer_id', viewerId);
+                    if (error) throw error;
+                    alert('Akses dicabut');
+                    loadData();
+                    if (onRefresh) onRefresh();
+                } catch (err) { alert('Gagal cabut akses: ' + err.message); }
+            };
+
+            const approveRequest = async (requestId) => {
+                try {
+                    const { data: req, error: fetchErr } = await supabase.from('access_requests').select('requester_id').eq('id', requestId).single();
+                    if (fetchErr) throw fetchErr;
+                    if (!req.requester_id) throw new Error('Requester not found');
+                    const { error: shareErr } = await supabase.from('shared_access').insert({ owner_id: user.id, viewer_id: req.requester_id, permissions: { read: true, write: true } });
+                    if (shareErr) throw shareErr;
+                    await supabase.from('access_requests').update({ status: 'approved' }).eq('id', requestId);
+                    alert('Akses disetujui');
+                    loadData();
+                    if (onRefresh) onRefresh();
+                } catch (err) { alert('Gagal menyetujui: ' + err.message); }
+            };
+
+            const rejectRequest = async (requestId) => {
+                try {
+                    await supabase.from('access_requests').update({ status: 'rejected' }).eq('id', requestId);
+                    alert('Permintaan ditolak');
+                    loadData();
+                } catch (err) { alert('Gagal menolak: ' + err.message); }
+            };
+
+            if (loading) return <div className="text-center py-10"><i className="fas fa-spinner fa-spin"></i> Memuat...</div>;
+
+            return (
+                <div className="space-y-6">
+                    <div className="flex justify-between items-center"><h2 className="text-2xl font-bold text-blue-600 flex items-center gap-2"><i className="fas fa-users"></i> Kelola Akses</h2><button onClick={onBack} className="btn-secondary text-sm"><i className="fas fa-arrow-left mr-1"></i> Kembali</button></div>
+                    <div className="card p-6"><div className="flex justify-between items-center mb-6"><h3 className="text-lg font-semibold">Buat QR Undangan</h3><button onClick={generateQR} className="btn-primary" disabled={submitting}>{submitting ? <i className="fas fa-spinner fa-spin mr-1"></i> : <i className="fas fa-qrcode mr-1"></i>} Buat QR Baru</button></div>{showQR && (<div className="mb-6 p-4 border rounded-lg bg-gray-50"><p className="text-sm text-gray-600 mb-2">QR Code untuk undangan akses:</p><div className="flex justify-center" dangerouslySetInnerHTML={{ __html: qrImage }}></div><p className="text-xs text-gray-400 mt-2 break-all">Token: {qrToken}</p><button onClick={() => setShowQR(false)} className="btn-secondary text-sm mt-2">Tutup</button></div>)}</div>
+                    <div className="card p-6"><h3 className="text-lg font-semibold mb-4">Permintaan Akses Masuk</h3>{accessRequests.length === 0 ? (<p className="text-gray-500">Tidak ada permintaan akses.</p>) : (<div className="space-y-3">{accessRequests.map(req => (<div key={req.id} className="flex justify-between items-center border-b pb-2"><div><p><span className="font-medium">Email:</span> {req.email || 'Belum terdaftar'}</p><p className="text-xs text-gray-400">Dibuat: {formatDate(req.created_at)}</p></div><div className="space-x-2"><button onClick={() => approveRequest(req.id)} className="text-green-600 hover:text-green-800"><i className="fas fa-check-circle"></i> Setujui</button><button onClick={() => rejectRequest(req.id)} className="text-red-600 hover:text-red-800"><i className="fas fa-times-circle"></i> Tolak</button></div></div>))}</div>)}</div>
+                    <div className="card p-6"><h3 className="text-lg font-semibold mb-4">Pengguna yang Telah Diizinkan</h3>{sharedUsers.length === 0 ? (<p className="text-gray-500">Belum ada pengguna yang diizinkan.</p>) : (<div className="space-y-3">{sharedUsers.map(user => (<div key={user.id} className="flex justify-between items-center border-b pb-2"><div><p><span className="font-medium">Email:</span> {user.email}</p><p className="text-xs text-gray-400">Sejak: {formatDate(user.created_at)}</p></div><button onClick={() => revokeAccess(user.id)} className="text-red-600 hover:text-red-800"><i className="fas fa-trash-alt"></i> Cabut Akses</button></div>))}</div>)}</div>
+                </div>
+            );
+        }
+
+        // ==================== SIDEBAR ====================
+        function Sidebar({ orangList, selectedOrangId, onSelectOrang, onTambahOrang, onEditNama, onHapusOrang, dispatch, onUangSakuClick, onPemasukanClick, onNotifikasiClick, onTentangClick, onManageAccessClick, onScanAccessClick, isAdmin, isViewer }) {
+            const [namaBaru, setNamaBaru] = useState('');
+            const [editing, setEditing] = useState(null);
+            const [barcode, setBarcode] = useState(null);
+            const [showScanner, setShowScanner] = useState(false);
+            const tambah = (e) => { e.preventDefault(); if (namaBaru.trim()) { onTambahOrang(namaBaru); setNamaBaru(''); } };
+            const handleScan = (data) => {
+                try {
+                    const d = JSON.parse(data);
+                    const exist = orangList.find(o => o.nama.toLowerCase() === d.nama.toLowerCase());
+                    if (exist) { alert('Nama sudah ada'); return; }
+                    const newId = generateId();
+                    dispatch({ type: 'TAMBAH_ORANG_DARI_SCAN', payload: { id: newId, nama: d.nama, hutang: d.hutang } });
+                    onSelectOrang(newId);
+                    alert(`Data ${d.nama} berhasil ditambahkan.`);
+                } catch(e) { alert('QR tidak valid'); }
+            };
+            return (
+                <div className="card p-4 h-full">
+                    <div className="mb-4 space-y-2">
+                        {isAdmin && (<button onClick={onManageAccessClick} className="w-full text-left p-3 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-all"><i className="fas fa-users mr-2"></i> Kelola Akses</button>)}
+                        {!isAdmin && !isViewer && (<button onClick={onScanAccessClick} className="w-full text-left p-3 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-all"><i className="fas fa-qrcode mr-2"></i> Scan QR Akses</button>)}
+                        <button onClick={() => setShowScanner(true)} className="w-full text-left p-3 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-all"><i className="fas fa-camera mr-2"></i> Scan Barcode Pihak</button>
+                        <button onClick={onPemasukanClick} className="w-full text-left p-3 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-all"><i className="fas fa-chart-line mr-2"></i> Pemasukan & Pengeluaran</button>
+                        <button onClick={onUangSakuClick} className="w-full text-left p-3 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-all"><i className="fas fa-gift mr-2"></i> Uang Saku</button>
+                        <button onClick={onNotifikasiClick} className="w-full text-left p-3 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-all"><i className="fas fa-bell mr-2"></i> Notifikasi</button>
+                        <button onClick={onTentangClick} className="w-full text-left p-3 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-all"><i className="fas fa-info-circle mr-2"></i> Tentang Aplikasi</button>
+                    </div>
+                    <h2 className="text-lg font-semibold mb-4">Daftar Pihak</h2>
+                    <form onSubmit={tambah} className="mb-4 flex gap-2"><input type="text" placeholder="Nama baru" value={namaBaru} onChange={(e) => setNamaBaru(e.target.value)} className="border rounded-lg p-2 flex-1" /><button type="submit" className="btn-primary text-sm px-3 py-2"><i className="fas fa-plus"></i></button></form>
+                    <ul className="space-y-2">{orangList.sort((a,b) => a.nama.localeCompare(b.nama)).map(orang => (<li key={orang.id} className="flex items-center gap-1"><button onClick={() => onSelectOrang(orang.id)} className={`flex-1 text-left p-3 rounded-lg transition ${selectedOrangId === orang.id ? 'bg-gray-200 text-gray-900 font-medium' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>{orang.nama}</button><button onClick={() => setEditing(orang)} className="text-gray-500 hover:text-blue-600 p-2"><i className="fas fa-edit"></i></button><button onClick={() => setBarcode(orang)} className="text-gray-500 hover:text-green-600 p-2"><i className="fas fa-qrcode"></i></button><button onClick={() => { if (confirm('Hapus pihak?')) onHapusOrang(orang.id); }} className="text-gray-500 hover:text-red-600 p-2"><i className="fas fa-trash"></i></button></li>))}</ul>
+                    {editing && <ModalEditNama orang={editing} onClose={() => setEditing(null)} onEdit={onEditNama} />}
+                    {barcode && <ModalBarcode orang={barcode} onClose={() => setBarcode(null)} />}
+                    {showScanner && <ModalScanner onClose={() => setShowScanner(false)} onScanResult={handleScan} />}
+                </div>
+            );
+        }
+
+        // ==================== DASHBOARD ====================
+        function Dashboard({ user }) {
+            const [state, dispatch, loading] = useDataStorage(user, null);
+            const [selectedOrangId, setSelectedOrangId] = useState(null);
+            const [currentView, setCurrentView] = useState('debt');
+            const [cicilModal, setCicilModal] = useState(false);
+            const [editModal, setEditModal] = useState(false);
+            const [selectedHutang, setSelectedHutang] = useState(null);
+            const [selectedOrang, setSelectedOrang] = useState(null);
+            const [isAdmin, setIsAdmin] = useState(false);
+            const [isViewer, setIsViewer] = useState(false);
+            const [ownerId, setOwnerId] = useState(null);
+            const [sharedDataState, setSharedDataState] = useState(null);
+            const [sharedLoading, setSharedLoading] = useState(false);
+            const [showScanAccess, setShowScanAccess] = useState(false);
+            const [showManageAccess, setShowManageAccess] = useState(false);
+            const [scanToken, setScanToken] = useState('');
+            const [scanError, setScanError] = useState('');
+
+            const checkAccess = async () => {
+                const { data: adminData, error: adminErr } = await supabase.from('admins').select('user_id').eq('user_id', user.id).single();
+                if (!adminErr && adminData) { setIsAdmin(true); setIsViewer(false); setOwnerId(null); return; }
+                const { data: shares, error: sharesErr } = await supabase.from('shared_access').select('owner_id').eq('viewer_id', user.id);
+                if (!sharesErr && shares.length > 0) { setIsViewer(true); setIsAdmin(false); setOwnerId(shares[0].owner_id); }
+                else { setIsViewer(false); setIsAdmin(false); setOwnerId(null); }
+            };
+            useEffect(() => { checkAccess(); const subscription = supabase.channel('shared-access-changes').on('postgres_changes', { event: '*', schema: 'public', table: 'shared_access' }, () => checkAccess()).subscribe(); return () => supabase.removeChannel(subscription); }, [user]);
+
+            useEffect(() => {
+                if (isViewer && ownerId) {
+                    const fetchAdminData = async () => { setSharedLoading(true); try { const { data, error } = await supabase.from('skyledger_data').select('data').eq('user_id', ownerId).single(); if (error && error.code !== 'PGRST116') throw error; if (data) setSharedDataState(data.data); else setSharedDataState(initialState); } catch (err) { console.error(err); } finally { setSharedLoading(false); } }; fetchAdminData();
+                } else setSharedDataState(null);
+            }, [isViewer, ownerId]);
+
+            const effectiveState = useMemo(() => { if (isViewer && sharedDataState) return sharedDataState; return state; }, [isViewer, sharedDataState, state]);
+
+            const dispatchToTarget = (action) => {
+                if (isViewer && ownerId) { const newState = dataReducer(effectiveState, action); setSharedDataState(newState); supabase.from('skyledger_data').update({ data: newState }).eq('user_id', ownerId).then(); }
+                else dispatch(action);
+            };
+
+            const handleApproveRequest = async (requestId) => {
+                try { const { data: req, error: fetchErr } = await supabase.from('access_requests').select('requester_id').eq('id', requestId).single(); if (fetchErr) throw fetchErr; if (!req.requester_id) throw new Error('Requester not found'); await supabase.from('shared_access').insert({ owner_id: user.id, viewer_id: req.requester_id, permissions: { read: true, write: true } }); await supabase.from('access_requests').update({ status: 'approved' }).eq('id', requestId); const notifToRemove = effectiveState.notifikasiList.find(n => n.requestId === requestId); if (notifToRemove) dispatchToTarget({ type: 'HAPUS_NOTIFIKASI', payload: { id: notifToRemove.id } }); alert('Akses disetujui'); } catch (err) { alert('Gagal menyetujui: ' + err.message); }
+            };
+            const handleRejectRequest = async (requestId) => {
+                try { await supabase.from('access_requests').update({ status: 'rejected' }).eq('id', requestId); const notifToRemove = effectiveState.notifikasiList.find(n => n.requestId === requestId); if (notifToRemove) dispatchToTarget({ type: 'HAPUS_NOTIFIKASI', payload: { id: notifToRemove.id } }); alert('Permintaan ditolak'); } catch (err) { alert('Gagal menolak: ' + err.message); }
+            };
+            const handleScanAccessResult = async (data) => {
+                // Bersihkan data QR jika mengandung URL
+                let token = data;
+                if (data.includes('?token=')) {
+                    const urlParams = new URLSearchParams(data.split('?')[1]);
+                    token = urlParams.get('token');
+                }
+                if (!token) {
+                    alert('QR tidak valid (tidak mengandung token)');
+                    return;
+                }
+                setScanToken(token);
+                setScanError('');
+                try {
+                    const { data: req, error } = await supabase.from('access_requests').select('id, owner_id, status').eq('token', token).single();
+                    if (error || !req) throw new Error('Token tidak valid');
+                    if (req.status !== 'pending') throw new Error('Token sudah tidak berlaku');
+                    // Update requester_id
+                    const { error: updateErr } = await supabase.from('access_requests').update({ requester_id: user.id }).eq('id', req.id);
+                    if (updateErr) throw updateErr;
+                    // Kirim notifikasi ke admin
+                    const { data: adminEmailData } = await supabase.from('auth.users').select('email').eq('id', req.owner_id).single();
+                    const notif = {
+                        id: generateId(),
+                        pesan: `Permintaan akses dari ${user.email} untuk melihat data Anda.`,
+                        tipe: 'access_request',
+                        createdAt: new Date().toISOString(),
+                        requestId: req.id,
+                        status: 'pending'
+                    };
+                    const { data: adminStateData } = await supabase.from('skyledger_data').select('data').eq('user_id', req.owner_id).single();
+                    let adminState = adminStateData ? adminStateData.data : initialState;
+                    adminState.notifikasiList = [notif, ...adminState.notifikasiList];
+                    await supabase.from('skyledger_data').update({ data: adminState }).eq('user_id', req.owner_id);
+                    alert('Permintaan akses telah dikirim ke admin.');
+                    setShowScanAccess(false);
+                } catch (err) {
+                    setScanError(err.message);
+                    alert('Gagal memproses QR: ' + err.message);
+                }
+            };
+
+            const orang = effectiveState.orangList.find(o => o.id === selectedOrangId);
+            if (loading || (isViewer && sharedLoading)) return <div className="flex justify-center items-center h-screen"><i className="fas fa-spinner fa-spin text-4xl text-blue-600"></i><p className="ml-2">Memuat...</p></div>;
+
+            return (
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6"><div><h1 className="text-3xl font-bold">Selamat datang, {user.email}!</h1><p className="text-gray-600">{isAdmin ? 'Anda adalah admin (pemilik data).' : isViewer ? 'Anda sedang mengelola data admin (akses bersama).' : 'Kelola hutang piutang Anda dengan mudah.'}</p></div><div className="mt-2 sm:mt-0 bg-white px-4 py-2 rounded-lg shadow-sm"><RealTimeClock /></div></div>
+                    <div className="flex flex-col md:flex-row gap-6">
+                        <div className="w-full md:w-1/4"><Sidebar orangList={effectiveState.orangList} selectedOrangId={selectedOrangId} onSelectOrang={setSelectedOrangId} onTambahOrang={(nama) => dispatchToTarget({ type: 'TAMBAH_ORANG', payload: { nama } })} onEditNama={(id, nama) => dispatchToTarget({ type: 'EDIT_NAMA_ORANG', payload: { orangId: id, namaBaru: nama } })} onHapusOrang={(id) => dispatchToTarget({ type: 'HAPUS_ORANG', payload: { orangId: id } })} dispatch={dispatchToTarget} onUangSakuClick={() => setCurrentView('uangSaku')} onPemasukanClick={() => setCurrentView('pemasukan')} onNotifikasiClick={() => setCurrentView('notifikasi')} onTentangClick={() => setCurrentView('tentang')} onManageAccessClick={() => setCurrentView('manageAccess')} onScanAccessClick={() => setShowScanAccess(true)} isAdmin={isAdmin} isViewer={isViewer} /></div>
+                        <div className="flex-1">
+                            {currentView === 'uangSaku' && <UangSakuForm dispatch={dispatchToTarget} onBack={() => setCurrentView('debt')} uangSakuList={effectiveState.uangSakuList} userEmail={user.email} />}
+                            {currentView === 'pemasukan' && <PemasukanPengeluaran state={effectiveState} dispatch={dispatchToTarget} onBack={() => setCurrentView('debt')} />}
+                            {currentView === 'notifikasi' && <NotifikasiView state={effectiveState} dispatch={dispatchToTarget} onBack={() => setCurrentView('debt')} onApproveRequest={handleApproveRequest} onRejectRequest={handleRejectRequest} />}
+                            {currentView === 'tentang' && <TentangAplikasi onBack={() => setCurrentView('debt')} />}
+                            {currentView === 'manageAccess' && isAdmin && <ManageAccess user={user} onBack={() => setCurrentView('debt')} onRefresh={() => {}} />}
+                            {currentView === 'debt' && <><RingkasanHutang orangList={effectiveState.orangList} />{orang ? <DetailOrang orang={orang} dispatch={dispatchToTarget} onTambahHutang={(id, total, tgl, desc) => dispatchToTarget({ type: 'TAMBAH_HUTANG', payload: { orangId: id, totalHutang: total, tanggal: tgl, deskripsi: desc } })} onCicil={(o, h) => { setSelectedOrang(o); setSelectedHutang(h); setCicilModal(true); }} onEditHutang={(o, h) => { setSelectedOrang(o); setSelectedHutang(h); setEditModal(true); }} onHapusHutang={(id, hid) => dispatchToTarget({ type: 'HAPUS_HUTANG', payload: { orangId: id, hutangId: hid } })} /> : <div className="card p-8 text-center text-gray-500"><i className="fas fa-users text-4xl mb-3"></i><p>Pilih pihak dari sidebar.</p><p className="text-sm mt-2">Atau klik <span className="font-semibold text-green-600">Pemasukan & Pengeluaran</span> untuk mencatat uang, <span className="font-semibold text-pink-600">Uang Saku</span> untuk mengisi formulir, <span className="font-semibold text-blue-600">Notifikasi</span> untuk melihat aktivitas, atau <span className="font-semibold text-blue-600">Tentang Aplikasi</span> untuk info.</p></div>}</>}
+                        </div>
+                    </div>
+                    {cicilModal && selectedOrang && selectedHutang && <ModalCicil orang={selectedOrang} hutang={selectedHutang} onClose={() => { setCicilModal(false); setSelectedOrang(null); setSelectedHutang(null); }} onBayar={(id, hid, jumlah, tgl, nama, metode, ref) => dispatchToTarget({ type: 'TAMBAH_CICILAN', payload: { orangId: id, hutangId: hid, jumlah, tanggalDibayar: tgl, namaPembayar: nama, metode, nomorReferensiBank: ref } })} />}
+                    {editModal && selectedOrang && selectedHutang && <ModalEditHutang orang={selectedOrang} hutang={selectedHutang} onClose={() => { setEditModal(false); setSelectedOrang(null); setSelectedHutang(null); }} onEdit={(id, hid, total, desc) => dispatchToTarget({ type: 'EDIT_HUTANG', payload: { orangId: id, hutangId: hid, totalHutangBaru: total, deskripsiBaru: desc } })} />}
+                    {showScanAccess && (<ModalScanner onClose={() => setShowScanAccess(false)} onScanResult={handleScanAccessResult} />)}
+                </div>
+            );
+        }
+
+        // ==================== APP ====================
+        function App() {
+            const [user, setUser] = useState(null);
+            useEffect(() => { supabase.auth.getSession().then(({ data: { session } }) => setUser(session?.user ?? null)); const { data: sub } = supabase.auth.onAuthStateChange((_, session) => setUser(session?.user ?? null)); return () => sub.subscription.unsubscribe(); }, []);
+            const logout = () => supabase.auth.signOut();
+            if (!user) return <Auth />;
+            return <div><div className="max-w-7xl mx-auto px-4 py-4 flex justify-end"><button onClick={logout} className="btn-secondary text-sm"><i className="fas fa-sign-out-alt mr-2"></i>Logout</button></div><Dashboard user={user} /></div>;
+        }
+
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+    <!-- SQL yang diperlukan (jalankan di Supabase SQL Editor):
+    CREATE TABLE IF NOT EXISTS access_requests (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      token TEXT UNIQUE NOT NULL,
+      owner_id UUID REFERENCES auth.users(id) NOT NULL,
+      requester_id UUID REFERENCES auth.users(id),
+      status TEXT DEFAULT 'pending',
+      created_at TIMESTAMP DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS shared_access (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      owner_id UUID REFERENCES auth.users(id) NOT NULL,
+      viewer_id UUID REFERENCES auth.users(id) NOT NULL,
+      permissions JSONB DEFAULT '{"read": true, "write": true}',
+      created_at TIMESTAMP DEFAULT now(),
+      UNIQUE(owner_id, viewer_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS admins (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID REFERENCES auth.users(id) UNIQUE NOT NULL,
+      created_at TIMESTAMP DEFAULT now()
+    );
+
+    INSERT INTO admins (user_id)
+    SELECT id FROM auth.users WHERE email = 'muhammadnovalaldiansyah571@gmail.com'
+    ON CONFLICT (user_id) DO NOTHING;
+
+    -- Aktifkan Realtime untuk ketiga tabel di dashboard Supabase.
+    -->
+</body>
+</html>
